@@ -18,3 +18,233 @@
  extern bool treesource_error;
  
  /* CAUTION: this will stop working if we ever use yyless() or yyunput() */
+--- a/drivers/mtd/mtdpart.c
++++ b/drivers/mtd/mtdpart.c
+@@ -541,10 +541,19 @@
+ 		uint64_t offs = 0;
+ 
+ 		while (offs < slave->mtd.size) {
+-			if (mtd_block_isreserved(parent, offs + slave->offset))
++			loff_t addr = offs + slave->offset;
++
++			if (mtd_block_isreserved(parent, addr)) {
+ 				slave->mtd.ecc_stats.bbtblocks++;
+-			else if (mtd_block_isbad(parent, offs + slave->offset))
+-				slave->mtd.ecc_stats.badblocks++;
++			} else {
++				int bad = mtd_block_isbad(parent, addr);
++
++				if (bad < 0)
++					pr_warn_ratelimited("%s: BBM read error at 0x%llx: %d\n",
++							    parent->name, addr, bad);
++				else if (bad)
++					slave->mtd.ecc_stats.badblocks++;
++			}
+ 			offs += slave->mtd.erasesize;
+ 		}
+ 	}
+--- a/drivers/mtd/nand/bbt.c
++++ b/drivers/mtd/nand/bbt.c
+@@ -116,14 +116,15 @@
+ 	if (entry >= nanddev_neraseblocks(nand))
+ 		return -ERANGE;
+ 
+-	pos[0] &= ~GENMASK(offs + bits_per_block - 1, offs);
++	/* Shift the mask so entries spanning two words never overshift GENMASK. */
++	pos[0] &= ~(GENMASK(bits_per_block - 1, 0) << offs);
+ 	pos[0] |= val << offs;
+ 
+ 	if (bits_per_block + offs > BITS_PER_LONG) {
+ 		unsigned int rbits = bits_per_block + offs - BITS_PER_LONG;
+ 
+ 		pos[1] &= ~GENMASK(rbits - 1, 0);
+-		pos[1] |= val >> rbits;
++		pos[1] |= val >> (bits_per_block - rbits);
+ 	}
+ 
+ 	return 0;
+--- a/drivers/mtd/nand/core.c
++++ b/drivers/mtd/nand/core.c
+@@ -17,34 +17,32 @@
+  * @nand: NAND device
+  * @pos: position pointing to the block we want to check
+  *
+- * Return: true if the block is bad, false otherwise.
+- */
+-bool nanddev_isbad(struct nand_device *nand, const struct nand_pos *pos)
+-{
+-	if (nanddev_bbt_is_initialized(nand)) {
+-		unsigned int entry;
+-		int status;
+-
+-		entry = nanddev_bbt_pos_to_entry(nand, pos);
+-		status = nanddev_bbt_get_block_status(nand, entry);
+-		/* Lazy block status retrieval */
+-		if (status == NAND_BBT_BLOCK_STATUS_UNKNOWN) {
+-			if (nand->ops->isbad(nand, pos))
+-				status = NAND_BBT_BLOCK_FACTORY_BAD;
+-			else
+-				status = NAND_BBT_BLOCK_GOOD;
+-
+-			nanddev_bbt_set_block_status(nand, entry, status);
+-		}
+-
+-		if (status == NAND_BBT_BLOCK_WORN ||
+-		    status == NAND_BBT_BLOCK_FACTORY_BAD)
+-			return true;
+-
+-		return false;
++ * Return: 1 if bad, 0 if good, or a negative error if unknown.
++ */
++int nanddev_isbad(struct nand_device *nand, const struct nand_pos *pos)
++{
++	unsigned int entry;
++	int status;
++
++	if (!nanddev_bbt_is_initialized(nand))
++		return nand->ops->isbad(nand, pos);
++
++	entry = nanddev_bbt_pos_to_entry(nand, pos);
++	status = nanddev_bbt_get_block_status(nand, entry);
++	if (status < 0)
++		return status;
++	if (status == NAND_BBT_BLOCK_STATUS_UNKNOWN) {
++		int bad = nand->ops->isbad(nand, pos);
++
++		/* Never cache a failed marker read as a factory bad block. */
++		if (bad < 0)
++			return bad;
++		status = bad ? NAND_BBT_BLOCK_FACTORY_BAD : NAND_BBT_BLOCK_GOOD;
++		nanddev_bbt_set_block_status(nand, entry, status);
+ 	}
+ 
+-	return nand->ops->isbad(nand, pos);
++	return status == NAND_BBT_BLOCK_WORN ||
++	       status == NAND_BBT_BLOCK_FACTORY_BAD;
+ }
+ EXPORT_SYMBOL_GPL(nanddev_isbad);
+ 
+@@ -64,8 +62,9 @@
+ 	unsigned int entry;
+ 	int ret = 0;
+ 
+-	if (nanddev_isbad(nand, pos))
+-		return 0;
++	ret = nanddev_isbad(nand, pos);
++	if (ret)
++		return ret < 0 ? ret : 0;
+ 
+ 	ret = nand->ops->markbad(nand, pos);
+ 	if (ret)
+@@ -125,7 +124,11 @@
+  */
+ int nanddev_erase(struct nand_device *nand, const struct nand_pos *pos)
+ {
+-	if (nanddev_isbad(nand, pos) || nanddev_isreserved(nand, pos)) {
++	int bad = nanddev_isbad(nand, pos);
++
++	if (bad < 0)
++		return bad;
++	if (bad || nanddev_isreserved(nand, pos)) {
+ 		pr_warn("attempt to erase a bad/reserved block @%llx\n",
+ 			nanddev_pos_to_offs(nand, pos));
+ 		return -EIO;
+--- a/drivers/mtd/nand/raw/nand_base.c
++++ b/drivers/mtd/nand/raw/nand_base.c
+@@ -5479,7 +5479,7 @@
+ 	return nand_markbad_bbm(chip, nanddev_pos_to_offs(nand, pos));
+ }
+ 
+-static bool rawnand_isbad(struct nand_device *nand, const struct nand_pos *pos)
++static int rawnand_isbad(struct nand_device *nand, const struct nand_pos *pos)
+ {
+ 	struct nand_chip *chip = container_of(nand, struct nand_chip,
+ 					      base);
+--- a/drivers/mtd/nand/spi/core.c
++++ b/drivers/mtd/nand/spi/core.c
+@@ -565,24 +565,42 @@
+ 	return ret;
+ }
+ 
+-static bool spinand_isbad(struct nand_device *nand, const struct nand_pos *pos)
++static int spinand_isbad(struct nand_device *nand, const struct nand_pos *pos)
+ {
+ 	struct spinand_device *spinand = nand_to_spinand(nand);
++	u8 marker[2], check[2], cfg;
+ 	struct nand_page_io_req req = {
+ 		.pos = *pos,
+-		.ooblen = 2,
++		.ooblen = sizeof(marker),
+ 		.ooboffs = 0,
+-		.oobbuf.in = spinand->oobbuf,
++		.oobbuf.in = marker,
+ 		.mode = MTD_OPS_RAW,
+ 	};
+-
+-	memset(spinand->oobbuf, 0, 2);
+-	spinand_select_target(spinand, pos->target);
+-	spinand_read_page(spinand, &req, false);
+-	if (spinand->oobbuf[0] != 0xff || spinand->oobbuf[1] != 0xff)
+-		return true;
+-
+-	return false;
++	int ret, restore;
++
++	ret = spinand_select_target(spinand, pos->target);
++	if (ret)
++		return ret;
++	/* RAW controls OOB layout, not the chip's ECC enable bit. */
++	ret = spinand_get_cfg(spinand, &cfg);
++	if (ret)
++		return ret;
++	ret = spinand_set_cfg(spinand, cfg & ~CFG_ECC_ENABLE);
++	if (ret)
++		return ret;
++
++	ret = spinand_read_page(spinand, &req, false);
++	if (ret || (marker[0] == 0xff && marker[1] == 0xff))
++		goto out;
++
++	/* A changing marker indicates an unreliable read, not a known bad block. */
++	req.oobbuf.in = check;
++	ret = spinand_read_page(spinand, &req, false);
++	if (!ret)
++		ret = memcmp(marker, check, sizeof(marker)) ? -EAGAIN : 1;
++out:
++	restore = spinand_set_cfg(spinand, cfg);
++	return restore ? restore : ret;
+ }
+ 
+ static int spinand_mtd_block_isbad(struct mtd_info *mtd, loff_t offs)
+--- a/include/linux/mtd/nand.h
++++ b/include/linux/mtd/nand.h
+@@ -144,9 +144,8 @@
+  *	     NAND layer. This method should just write the BBM (Bad Block
+  *	     Marker) so that future call to struct_nand_ops->isbad() return
+  *	     true
+- * @isbad: check whether a block is bad or not. This method should just read
+- *	   the BBM and return whether the block is bad or not based on what it
+- *	   reads
++ * @isbad: read the BBM and return 1 for bad, 0 for good, or a negative
++ *	   error if the marker could not be read reliably
+  *
+  * These are all low level operations that should be implemented by specialized
+  * NAND layers (SPI NAND, raw NAND, ...).
+@@ -154,7 +153,7 @@
+ struct nand_ops {
+ 	int (*erase)(struct nand_device *nand, const struct nand_pos *pos);
+ 	int (*markbad)(struct nand_device *nand, const struct nand_pos *pos);
+-	bool (*isbad)(struct nand_device *nand, const struct nand_pos *pos);
++	int (*isbad)(struct nand_device *nand, const struct nand_pos *pos);
+ };
+ 
+ /**
+@@ -703,7 +702,7 @@
+ 	     !nanddev_io_iter_end(nand, iter);				\
+ 	     nanddev_io_iter_next_page(nand, iter))
+ 
+-bool nanddev_isbad(struct nand_device *nand, const struct nand_pos *pos);
++int nanddev_isbad(struct nand_device *nand, const struct nand_pos *pos);
+ bool nanddev_isreserved(struct nand_device *nand, const struct nand_pos *pos);
+ int nanddev_erase(struct nand_device *nand, const struct nand_pos *pos);
+ int nanddev_markbad(struct nand_device *nand, const struct nand_pos *pos);

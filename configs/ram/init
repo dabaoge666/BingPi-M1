@@ -1,0 +1,16 @@
+#!/bin/sh
+export PATH=/bin HOME=/root PS1='bingpi-ram# '
+/bin/busybox mount -t proc proc /proc
+/bin/busybox mount -t sysfs sysfs /sys
+/bin/busybox mount -t devtmpfs devtmpfs /dev
+/bin/busybox --install -s /bin
+mount -t debugfs debugfs /sys/kernel/debug
+mount -t tmpfs -o size=4m tmpfs /tmp
+cd /root || cd /
+
+echo 'BingPi M1 RAM diagnostics - no NAND filesystem mounted'
+board-check || echo 'NAND check failed; keep the serial log for diagnosis.'
+echo 'Run board-check to repeat, reboot -f to return to U-Boot.'
+while :; do
+    setsid -c /bin/sh -i </dev/ttyS0 >/dev/ttyS0 2>&1 || /bin/sh -i
+done

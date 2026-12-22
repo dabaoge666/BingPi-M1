@@ -565,24 +565,42 @@ static int spinand_mtd_write(struct mtd_info *mtd, loff_t to,
 	return ret;
 }
 
-static bool spinand_isbad(struct nand_device *nand, const struct nand_pos *pos)
+static int spinand_isbad(struct nand_device *nand, const struct nand_pos *pos)
 {
 	struct spinand_device *spinand = nand_to_spinand(nand);
+	u8 marker[2], check[2], cfg;
 	struct nand_page_io_req req = {
 		.pos = *pos,
-		.ooblen = 2,
+		.ooblen = sizeof(marker),
 		.ooboffs = 0,
-		.oobbuf.in = spinand->oobbuf,
+		.oobbuf.in = marker,
 		.mode = MTD_OPS_RAW,
 	};
+	int ret, restore;
 
-	memset(spinand->oobbuf, 0, 2);
-	spinand_select_target(spinand, pos->target);
-	spinand_read_page(spinand, &req, false);
-	if (spinand->oobbuf[0] != 0xff || spinand->oobbuf[1] != 0xff)
-		return true;
+	ret = spinand_select_target(spinand, pos->target);
+	if (ret)
+		return ret;
+	/* RAW controls OOB layout, not the chip's ECC enable bit. */
+	ret = spinand_get_cfg(spinand, &cfg);
+	if (ret)
+		return ret;
+	ret = spinand_set_cfg(spinand, cfg & ~CFG_ECC_ENABLE);
+	if (ret)
+		return ret;
 
-	return false;
+	ret = spinand_read_page(spinand, &req, false);
+	if (ret || (marker[0] == 0xff && marker[1] == 0xff))
+		goto out;
+
+	/* A changing marker indicates an unreliable read, not a known bad block. */
+	req.oobbuf.in = check;
+	ret = spinand_read_page(spinand, &req, false);
+	if (!ret)
+		ret = memcmp(marker, check, sizeof(marker)) ? -EAGAIN : 1;
+out:
+	restore = spinand_set_cfg(spinand, cfg);
+	return restore ? restore : ret;
 }
 
 static int spinand_mtd_block_isbad(struct mtd_info *mtd, loff_t offs)

@@ -541,10 +541,19 @@ static struct mtd_part *allocate_partition(struct mtd_info *parent,
 		uint64_t offs = 0;
 
 		while (offs < slave->mtd.size) {
-			if (mtd_block_isreserved(parent, offs + slave->offset))
+			loff_t addr = offs + slave->offset;
+
+			if (mtd_block_isreserved(parent, addr)) {
 				slave->mtd.ecc_stats.bbtblocks++;
-			else if (mtd_block_isbad(parent, offs + slave->offset))
-				slave->mtd.ecc_stats.badblocks++;
+			} else {
+				int bad = mtd_block_isbad(parent, addr);
+
+				if (bad < 0)
+					pr_warn_ratelimited("%s: BBM read error at 0x%llx: %d\n",
+							    parent->name, addr, bad);
+				else if (bad)
+					slave->mtd.ecc_stats.badblocks++;
+			}
 			offs += slave->mtd.erasesize;
 		}
 	}

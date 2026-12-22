@@ -1,0 +1,34 @@
+#!/bin/sh
+# Read-only checks; do not attach UBI or probe an empty partition by mounting it.
+uname -a
+cat /proc/cmdline
+grep MemTotal /proc/meminfo
+cat /proc/mtd
+
+echo 'JTAG pinmux (expect PF0, PF1, PF3, PF5):'
+grep jtag /sys/kernel/debug/pinctrl/*/pinmux-pins || echo 'Check pinctrl/debugfs'
+
+set -- bootloader dtb kernel rootfs
+for n in 0 1 2 3; do
+    m=/sys/class/mtd/mtd$n
+    if [ "$(cat "$m/name")" != "$1" ]; then
+        echo "Expected mtd$n: $1"
+        exit 1
+    fi
+    flags=$(cat "$m/flags") || exit 1
+    if [ "$((flags & 0x400))" != 0 ]; then
+        echo "Unexpected writable partition: $1"
+        exit 1
+    fi
+    echo "mtd$n $1 (ro): bad_blocks=$(cat "$m/bad_blocks") ecc_failures=$(cat "$m/ecc_failures")"
+    shift
+done
+if dmesg | grep 'BBM read error'; then
+    echo 'Bad block scan incomplete'
+    exit 1
+fi
+
+# Read the legacy u-boot.img header at 0x20000 through the read-only node.
+magic=$(dd if=/dev/mtd0ro bs=2048 skip=64 count=1 | hexdump -n 4 -e '4/1 "%02x"')
+echo "U-Boot magic: $magic (expected 27051956)"
+[ "$magic" = 27051956 ]

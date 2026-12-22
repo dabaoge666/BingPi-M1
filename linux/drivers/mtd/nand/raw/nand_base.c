@@ -5479,7 +5479,7 @@ static int rawnand_markbad(struct nand_device *nand,
 	return nand_markbad_bbm(chip, nanddev_pos_to_offs(nand, pos));
 }
 
-static bool rawnand_isbad(struct nand_device *nand, const struct nand_pos *pos)
+static int rawnand_isbad(struct nand_device *nand, const struct nand_pos *pos)
 {
 	struct nand_chip *chip = container_of(nand, struct nand_chip,
 					      base);

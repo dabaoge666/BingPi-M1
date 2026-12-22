@@ -24,16 +24,19 @@ kernel() {
     build linux licheepi_zero_defconfig
     linux/scripts/config --file output/linux/.config \
         -d MMC -d MTD_M25P80 -d MTD_SPI_NOR \
-        -e SPI_MEM -e MTD_SPI_NAND -e MTD_UBI -e UBIFS_FS
+        -e SPI_SUN6I -e SPI_MEM -e MTD_SPI_NAND -e MTD_UBI -e UBIFS_FS \
+        -e BLK_DEV_INITRD -e RD_GZIP -e BINFMT_SCRIPT -e DEVTMPFS \
+        -e PROC_FS -e SYSFS -e TMPFS -e DEBUG_FS
     build linux olddefconfig
     build linux zImage sun8i-v3s-bingpi-m1.dtb
 }
 
 case "${1:-all}" in
     linux) kernel ;;
+    ram) kernel; bash scripts/ram-image.sh ;;
     u-boot) uboot ;;
     all) uboot; kernel ;;
-    *) echo "Usage: bash scripts/build.sh [u-boot|linux|all]" >&2; exit 2 ;;
+    *) echo "Usage: bash scripts/build.sh [u-boot|linux|ram|all]" >&2; exit 2 ;;
 esac
 
 printf '\n编译完成，输出目录：%s/output/\n' "$PWD"

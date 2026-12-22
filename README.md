@@ -1,6 +1,6 @@
 # BingPi M1 · V3S / W25N01GV
 
-当前阶段是交叉编译和离线验证，尚未制作根文件系统或验证实板启动。以下脚本不操作 USB 或 Flash。
+实板已验证 W25N01GV 冷启动到 U-Boot 2022.04，以及 Linux 5.2 + BusyBox initramfs。能识别 64 MiB DRAM、128 MiB SPI NAND、四分区只读和 PF0/PF1/PF3/PF5 JTAG 复用。正式 Buildroot/UBIFS 根文件系统尚未完成。以下构建脚本不操作开发板。
 
 ## 构建
 
@@ -24,7 +24,34 @@ bash scripts/build.sh all
 - `configs/` 存放 U-Boot 板级配置和两棵源码树共用的设备树。内核基于 `licheepi_zero_defconfig`，差异见 `scripts/build.sh`。
 - 主机为 Ubuntu 22.04 x86_64，需 make、GCC、bison、flex、bc、Python 3 开发包、OpenSSL 开发包、SWIG、pyelftools、tar、unzip、patch 和 curl。本机缺少的 SWIG 和 pyelftools 已从 Ubuntu 包解到 `output/host/`，没有全局安装。
 
-## 启动布局（待实板验证）
+## 从 U-Boot 临时启动 Linux（不烧写）
+
+在构建主机安装 `u-boot-tools`、`device-tree-compiler`、`bzip2` 和 `gzip`，然后执行：
+
+```sh
+bash scripts/build.sh ram
+```
+
+首次构建会下载 BusyBox 1.36.1 并校验 SHA-256。离线构建可事先放好 `sources/busybox-1.36.1.tar.bz2`。输出 `output/ram/bingpi-m1-ram.itb` 包含内核、测试设备树和最小根文件系统。仅测试设备树将全部四个 MTD 分区设为只读，启动时不挂接 UBI。
+
+1. 将 `.itb` 文件复制到连接串口的电脑。UART0 设置为 115200 8N1、无流控，上电按空格打断自动启动。若已出现 `zimage: Bad magic!` 且停在 `=>`，可直接继续。
+2. 在 `=>` 输入 `loady 0x42000000`。看到等待接收的提示后，在串口软件中选择 **YMODEM 发送文件**，发送上述 `.itb`（约 4.6 MiB，通常需 7–9 分钟）。
+3. 等待返回 `=>`，运行 `iminfo 0x42000000`。确认 kernel、fdt、ramdisk 三项校验均通过再执行：
+
+```text
+setenv bootargs console=ttyS0,115200 rdinit=/init loglevel=7
+bootm 0x42000000
+```
+
+不要执行 `saveenv`。启动后自动运行 `board-check`，进入 `bingpi-ram#` 后也可再次执行。核对串口日志：
+
+- 内核识别 64 MiB 内存，`MemTotal` 会扣除内核和保留内存。PF0/PF1/PF3/PF5 应显示为 `jtag`；这不代表 J-Link 已经连通。
+- `/proc/mtd` 依次列出 `bootloader`、`dtb`、`kernel`、`rootfs`，全部只读。对照 U-Boot 的 `mtd bad spi-nand0` 检查坏块数，本板此前为 0。若出现 `BBM read error`，表示标记读取失败，坏块统计不完整。
+- `U-Boot magic: 27051956` 表示从 NAND 偏移 `0x20000` 读到了预期的镜像头，不是整份镜像的校验结果。
+
+执行 `reboot -f` 或断电重启即可回到 NAND 中的 U-Boot。RAM 中的文件不会保留。在正式写入设备树和内核之前，默认启动仍可能显示 `zimage: Bad magic!`。
+
+## NAND 启动布局
 
 UART0 使用 PB8/PB9，115200 8N1。MMC0 禁用，PF0/PF1/PF3/PF5 用作 JTAG。USB 走 J2 外设模式。
 
@@ -35,4 +62,4 @@ UART0 使用 PB8/PB9，115200 8N1。MMC0 禁用，PF0/PF1/PF3/PF5 用作 JTAG。
 - `0xa00000`：剩余 118 MiB 用作 UBI，预期卷名 `rootfs`，文件系统 UBIFS。实际可用空间需扣除坏块、保留块和 UBI 开销。
 
 **不要将 `u-boot-sunxi-with-spl.bin` 当成连续的 SPI NAND 镜像直接写入。**
-原厂 Buildroot 2017.08.1 目前只验证了配置入口。下一步先通过 FEL 在 RAM 测试 U-Boot 和 `mtd list`，再准备根文件系统、检查坏块和验证 NAND 冷启动。
+RAM 测试用的 `.itb` 也不能直接写入 `kernel` 分区；正式启动命令使用 `bootz` 加载独立的 zImage 和 DTB。

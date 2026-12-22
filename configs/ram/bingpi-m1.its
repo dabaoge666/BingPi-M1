@@ -1,0 +1,49 @@
+/dts-v1/;
+
+/ {
+	description = "BingPi M1 V3S - RAM diagnostics";
+	#address-cells = <1>;
+
+	images {
+		kernel {
+			description = "Linux ARM zImage";
+			data = /incbin/("zImage");
+			type = "kernel";
+			arch = "arm";
+			os = "linux";
+			compression = "none";
+			load = <0x41000000>;
+			entry = <0x41000000>;
+			hash-1 { algo = "sha256"; };
+		};
+		fdt {
+			description = "BingPi M1 - read-only NAND";
+			data = /incbin/("ram.dtb");
+			type = "flat_dt";
+			arch = "arm";
+			compression = "none";
+			load = <0x41800000>;
+			hash-1 { algo = "sha256"; };
+		};
+		ramdisk {
+			description = "BusyBox initramfs (gzip)";
+			data = /incbin/("initramfs.cpio.gz");
+			type = "ramdisk";
+			arch = "arm";
+			os = "linux";
+			/* The kernel, not U-Boot, decompresses the cpio archive. */
+			compression = "none";
+			load = <0x41c00000>;
+			hash-1 { algo = "sha256"; };
+		};
+	};
+
+	configurations {
+		default = "ram";
+		ram {
+			kernel = "kernel";
+			fdt = "fdt";
+			ramdisk = "ramdisk";
+		};
+	};
+};
