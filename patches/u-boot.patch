@@ -1,0 +1,205 @@
+--- a/arch/arm/dts/Makefile
++++ b/arch/arm/dts/Makefile
+@@ -649,6 +649,7 @@
+ 	sun8i-v40-bananapi-m2-berry.dtb
+ dtb-$(CONFIG_MACH_SUN8I_V3S) += \
+ 	sun8i-s3-pinecube.dtb \
++	sun8i-v3s-bingpi-m1.dtb \
+ 	sun8i-v3s-licheepi-zero.dtb
+ dtb-$(CONFIG_MACH_SUN50I_H5) += \
+ 	sun50i-h5-bananapi-m2-plus.dtb \
+--- a/arch/arm/mach-sunxi/Kconfig
++++ b/arch/arm/mach-sunxi/Kconfig
+@@ -1041,6 +1041,21 @@
+ 	  sunxi SPI Flash. It uses the same method as the boot ROM, so does
+ 	  not need any extra configuration.
+ 
++config SPL_SPINAND_SUNXI
++	bool "Load U-Boot from W25N01GV on V3s SPI0"
++	depends on MACH_SUN8I_V3S && !SPL_SPI_SUNXI
++	select SPL_LEGACY_IMAGE_SUPPORT
++	select SPL_LEGACY_IMAGE_CRC_CHECK
++	help
++	  Load a legacy u-boot.img from the second 128 KiB block. The
++	  first block is reserved for the BROM's 1 KiB per page SPL.
++
++config V3S_JTAG_PF
++	bool "Use the V3s SD socket for JTAG"
++	depends on MACH_SUN8I_V3S && !MMC
++	help
++	  Set PF0, PF1, PF3 and PF5 to JTAG in SPL instead of using MMC0.
++
+ config PINE64_DT_SELECTION
+ 	bool "Enable Pine64 device tree selection code"
+ 	depends on MACH_SUN50I
+--- a/arch/arm/mach-sunxi/Makefile
++++ b/arch/arm/mach-sunxi/Makefile
+@@ -39,6 +39,7 @@
+ obj-$(CONFIG_DRAM_SUN8I_A83T)	+= dram_sun8i_a83t.o
+ obj-$(CONFIG_DRAM_SUN9I)	+= dram_sun9i.o
+ obj-$(CONFIG_SPL_SPI_SUNXI)	+= spl_spi_sunxi.o
++obj-$(CONFIG_SPL_SPINAND_SUNXI)	+= spl_spi_sunxi.o
+ obj-$(CONFIG_SUNXI_DRAM_DW)	+= dram_sunxi_dw.o
+ obj-$(CONFIG_SUNXI_DRAM_DW)	+= dram_timings/
+ obj-$(CONFIG_DRAM_SUN50I_H6)	+= dram_sun50i_h6.o
+--- a/arch/arm/mach-sunxi/board.c
++++ b/arch/arm/mach-sunxi/board.c
+@@ -79,6 +79,14 @@
+ static int gpio_init(void)
+ {
+ 	__maybe_unused uint val;
++
++	if (IS_ENABLED(CONFIG_V3S_JTAG_PF)) {
++		sunxi_gpio_set_cfgpin(SUNXI_GPF(0), 3); /* TMS */
++		sunxi_gpio_set_cfgpin(SUNXI_GPF(1), 3); /* TDI */
++		sunxi_gpio_set_cfgpin(SUNXI_GPF(3), 3); /* TDO */
++		sunxi_gpio_set_cfgpin(SUNXI_GPF(5), 3); /* TCK */
++	}
++
+ #if CONFIG_CONS_INDEX == 1 && defined(CONFIG_UART0_PORT_F)
+ #if defined(CONFIG_MACH_SUN4I) || \
+     defined(CONFIG_MACH_SUN7I) || \
+--- a/arch/arm/mach-sunxi/spl_spi_sunxi.c
++++ b/arch/arm/mach-sunxi/spl_spi_sunxi.c
+@@ -242,6 +242,124 @@
+ /*****************************************************************************/
+ 
+ #define SPI_READ_MAX_SIZE 60 /* FIFO size, minus 4 bytes of the header */
++
++#ifdef CONFIG_SPL_SPINAND_SUNXI
++
++#define W25N_PAGE_SIZE		2048U
++#define UBOOT_OFFSET		0x20000U
++#define UBOOT_END		0x100000U
++
++/* The controller receives one byte for every byte clocked, including TX. */
++static int nand_xfer(const u8 *cmd, u32 ncmd, u8 *data, u32 len)
++{
++	uintptr_t base = spi0_base_address();
++	u32 i, timeout = 1000;
++
++	writel(ncmd + len, base + SUN6I_SPI0_MBC);
++	writel(ncmd, base + SUN6I_SPI0_MTC);
++	writel(ncmd, base + SUN6I_SPI0_BCC);
++	for (i = 0; i < ncmd; i++)
++		writeb(cmd[i], base + SUN6I_SPI0_TXD);
++	setbits_le32(base + SUN6I_SPI0_TCR, SUN6I_TCR_XCH);
++	while ((readl(base + SUN6I_SPI0_FIFO_STA) & 0x7f) < ncmd + len) {
++		if (!--timeout)
++			return -ETIMEDOUT;
++		udelay(1);
++	}
++	for (i = 0; i < ncmd; i++)
++		readb(base + SUN6I_SPI0_RXD);
++	for (i = 0; i < len; i++)
++		data[i] = readb(base + SUN6I_SPI0_RXD);
++	udelay(1);
++	return 0;
++}
++
++static int nand_load_page(u32 row)
++{
++	const u8 load[] = { 0x13, 0, row >> 8, row };
++	const u8 status[] = { 0x0f, 0xc0 };
++	int ret, retries = 1000;
++	u8 sr;
++
++	ret = nand_xfer(load, sizeof(load), NULL, 0);
++	if (ret)
++		return ret;
++	do {
++		ret = nand_xfer(status, sizeof(status), &sr, 1);
++		if (ret)
++			return ret;
++		if (!(sr & BIT(0)))
++			return (sr & BIT(5)) ? -EBADMSG : 0;
++	} while (--retries);
++	return -ETIMEDOUT;
++}
++
++static int nand_read_bytes(u32 offset, u8 *buf, u32 len)
++{
++	while (len) {
++		u32 col = offset % W25N_PAGE_SIZE;
++		int ret = nand_load_page(offset / W25N_PAGE_SIZE);
++
++		if (ret)
++			return ret;
++		while (len && col < W25N_PAGE_SIZE) {
++			const u8 read[] = { 0x03, col >> 8, col, 0 };
++			u32 n = min(len, W25N_PAGE_SIZE - col);
++
++			n = min_t(u32, n, SPI_READ_MAX_SIZE);
++			ret = nand_xfer(read, sizeof(read), buf, n);
++			if (ret)
++				return ret;
++			buf += n;
++			col += n;
++			offset += n;
++			len -= n;
++		}
++	}
++	return 0;
++}
++
++static int spl_spinand_load_image(struct spl_image_info *image,
++				  struct spl_boot_device *bootdev)
++{
++	const u8 read_id[] = { 0x9f, 0 };
++	struct image_header *hdr = (void *)(CONFIG_SYS_TEXT_BASE -
++					    sizeof(struct image_header));
++	u8 id[3];
++	int ret;
++
++	spi0_init();
++	ret = nand_xfer(read_id, sizeof(read_id), id, sizeof(id));
++	if (ret)
++		goto out;
++	if (id[0] != 0xef || id[1] != 0xaa || id[2] != 0x21) {
++		ret = -ENODEV;
++		goto out;
++	}
++	puts("W25N01GV: loading u-boot.img at 0x20000\n");
++	ret = nand_read_bytes(UBOOT_OFFSET, (u8 *)hdr, sizeof(*hdr));
++	if (ret)
++		goto out;
++	if (!image_check_magic(hdr) || image_get_load(hdr) != CONFIG_SYS_TEXT_BASE ||
++	    image_get_ep(hdr) != CONFIG_SYS_TEXT_BASE ||
++	    !image_get_data_size(hdr) ||
++	    image_get_data_size(hdr) > UBOOT_END - UBOOT_OFFSET - sizeof(*hdr)) {
++		ret = -EINVAL;
++		goto out;
++	}
++	/* SPL verifies the legacy header CRC here and payload CRC after load. */
++	image->flags |= SPL_COPY_PAYLOAD_ONLY;
++	ret = spl_parse_image_header(image, bootdev, hdr);
++	if (!ret)
++		ret = nand_read_bytes(UBOOT_OFFSET + sizeof(*hdr),
++				      (u8 *)image->load_addr, image->size);
++out:
++	spi0_deinit();
++	return ret;
++}
++SPL_LOAD_IMAGE_METHOD("sunxi SPI-NAND", 0, BOOT_DEVICE_SPI, spl_spinand_load_image);
++
++#else
+ 
+ static void sunxi_spi0_read_data(u8 *buf, u32 addr, u32 bufsize,
+ 				 ulong spi_ctl_reg,
+@@ -372,3 +490,4 @@
+ }
+ /* Use priorty 0 to override the default if it happens to be linked in */
+ SPL_LOAD_IMAGE_METHOD("sunxi SPI", 0, BOOT_DEVICE_SPI, spl_spi_load_image);
++#endif
+--- a/board/sunxi/board.c
++++ b/board/sunxi/board.c
+@@ -184,6 +184,9 @@
+ 
+ 	gd->env_load_prio = prio;
+ 
++	if (IS_ENABLED(CONFIG_SPL_SPINAND_SUNXI) && IS_ENABLED(CONFIG_ENV_IS_NOWHERE))
++		return prio == 0 ? ENVL_NOWHERE : ENVL_UNKNOWN;
++
+ 	switch (sunxi_get_boot_device()) {
+ 	case BOOT_DEVICE_MMC1:
+ 	case BOOT_DEVICE_MMC2:

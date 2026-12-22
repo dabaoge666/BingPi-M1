@@ -1,0 +1,12 @@
+--- a/Makefile
++++ b/Makefile
+@@ -191,7 +191,8 @@
+ # every time make is run.
+ 
+ BR2_EXTERNAL_FILE = $(BASE_DIR)/.br-external.mk
+--include $(BR2_EXTERNAL_FILE)
++# Do not cache a missing include before br2-external creates it (GNU make 4.3).
++-include $(wildcard $(BR2_EXTERNAL_FILE))
+ $(shell support/scripts/br2-external \
+ 	-m -o '$(BR2_EXTERNAL_FILE)' $(BR2_EXTERNAL))
+ BR2_EXTERNAL_ERROR =

@@ -1,0 +1,11 @@
+# Local SDK archives, reference trees and host binaries
+/sources/
+/vendor/
+/toolchain/
+/output/
+/.prepare.*/
+
+# Local IDE settings
+/.vscode/
+/.idea/
+/.cursor/
