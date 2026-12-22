@@ -11,7 +11,8 @@ export PYTHONPATH="$host/lib/python3/dist-packages${PYTHONPATH:+:$PYTHONPATH}"
 build() {
     local tree=$1
     shift
-    make -s -C "$tree" O="$PWD/output/$tree" -j"${JOBS:-12}" "$@"
+    printf '\n[%s] %s\n' "$tree" "${*:-默认构建目标}"
+    make --no-print-directory -C "$tree" O="$PWD/output/$tree" -j"${JOBS:-12}" "$@"
 }
 
 uboot() {
@@ -34,3 +35,5 @@ case "${1:-all}" in
     all) uboot; kernel ;;
     *) echo "Usage: bash scripts/build.sh [u-boot|linux|all]" >&2; exit 2 ;;
 esac
+
+printf '\n编译完成，输出目录：%s/output/\n' "$PWD"
