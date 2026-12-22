@@ -141,9 +141,8 @@ struct nand_device;
  *	     NAND layer. This method should just write the BBM (Bad Block
  *	     Marker) so that future call to struct_nand_ops->isbad() return
  *	     true
- * @isbad: check whether a block is bad or not. This method should just read
- *	   the BBM and return whether the block is bad or not based on what it
- *	   reads
+ * @isbad: read the BBM and return 1 for bad, 0 for good, or a negative
+ *	   error if the marker could not be read reliably
  *
  * These are all low level operations that should be implemented by specialized
  * NAND layers (SPI NAND, raw NAND, ...).
@@ -151,7 +150,7 @@ struct nand_device;
 struct nand_ops {
 	int (*erase)(struct nand_device *nand, const struct nand_pos *pos);
 	int (*markbad)(struct nand_device *nand, const struct nand_pos *pos);
-	bool (*isbad)(struct nand_device *nand, const struct nand_pos *pos);
+	int (*isbad)(struct nand_device *nand, const struct nand_pos *pos);
 };
 
 /**
@@ -324,9 +323,8 @@ static inline unsigned int nanddev_ntargets(const struct nand_device *nand)
  */
 static inline unsigned int nanddev_neraseblocks(const struct nand_device *nand)
 {
-	return (u64)nand->memorg.luns_per_target *
-	       nand->memorg.eraseblocks_per_lun *
-	       nand->memorg.pages_per_eraseblock;
+	return nand->memorg.ntargets * nand->memorg.luns_per_target *
+	       nand->memorg.eraseblocks_per_lun;
 }
 
 /**
@@ -689,7 +687,7 @@ static inline bool nanddev_io_iter_end(struct nand_device *nand,
 	     !nanddev_io_iter_end(nand, iter);				\
 	     nanddev_io_iter_next_page(nand, iter))
 
-bool nanddev_isbad(struct nand_device *nand, const struct nand_pos *pos);
+int nanddev_isbad(struct nand_device *nand, const struct nand_pos *pos);
 bool nanddev_isreserved(struct nand_device *nand, const struct nand_pos *pos);
 int nanddev_erase(struct nand_device *nand, const struct nand_pos *pos);
 int nanddev_markbad(struct nand_device *nand, const struct nand_pos *pos);

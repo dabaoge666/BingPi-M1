@@ -23,9 +23,9 @@
  * @nand: NAND device
  * @pos: position pointing to the block we want to check
  *
- * Return: true if the block is bad, false otherwise.
+ * Return: 1 if bad, 0 if good, or a negative error if unknown.
  */
-bool nanddev_isbad(struct nand_device *nand, const struct nand_pos *pos)
+int nanddev_isbad(struct nand_device *nand, const struct nand_pos *pos)
 {
 	if (nanddev_bbt_is_initialized(nand)) {
 		unsigned int entry;
@@ -33,13 +33,17 @@ bool nanddev_isbad(struct nand_device *nand, const struct nand_pos *pos)
 
 		entry = nanddev_bbt_pos_to_entry(nand, pos);
 		status = nanddev_bbt_get_block_status(nand, entry);
+		if (status < 0)
+			return status;
+
 		/* Lazy block status retrieval */
 		if (status == NAND_BBT_BLOCK_STATUS_UNKNOWN) {
-			if (nand->ops->isbad(nand, pos))
-				status = NAND_BBT_BLOCK_FACTORY_BAD;
-			else
-				status = NAND_BBT_BLOCK_GOOD;
+			int bad = nand->ops->isbad(nand, pos);
 
+			/* Never cache a transport error as a factory bad block. */
+			if (bad < 0)
+				return bad;
+			status = bad ? NAND_BBT_BLOCK_FACTORY_BAD : NAND_BBT_BLOCK_GOOD;
 			nanddev_bbt_set_block_status(nand, entry, status);
 		}
 
@@ -70,8 +74,9 @@ int nanddev_markbad(struct nand_device *nand, const struct nand_pos *pos)
 	unsigned int entry;
 	int ret = 0;
 
-	if (nanddev_isbad(nand, pos))
-		return 0;
+	ret = nanddev_isbad(nand, pos);
+	if (ret)
+		return ret < 0 ? ret : 0;
 
 	ret = nand->ops->markbad(nand, pos);
 	if (ret)
@@ -132,8 +137,11 @@ EXPORT_SYMBOL_GPL(nanddev_isreserved);
 int nanddev_erase(struct nand_device *nand, const struct nand_pos *pos)
 {
 	unsigned int entry;
+	int bad = nanddev_isbad(nand, pos);
 
-	if (nanddev_isbad(nand, pos) || nanddev_isreserved(nand, pos)) {
+	if (bad < 0)
+		return bad;
+	if (bad || nanddev_isreserved(nand, pos)) {
 		pr_warn("attempt to erase a bad/reserved block @%llx\n",
 			nanddev_pos_to_offs(nand, pos));
 		if (nanddev_isreserved(nand, pos))

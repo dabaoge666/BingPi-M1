@@ -300,6 +300,10 @@ static int do_mtd_io(struct cmd_tbl *cmdtp, int flag, int argc,
 
 	default_len = dump ? mtd->writesize : mtd->size;
 	len = argc > 1 ? hextoul(argv[1], NULL) : default_len;
+	if (!len || start_off >= mtd->size || len > mtd->size - start_off) {
+		ret = CMD_RET_FAILURE;
+		goto out_put_mtd;
+	}
 	if (!mtd_is_aligned_with_min_io_size(mtd, len)) {
 		len = round_up(len, mtd->writesize);
 		printf("Size not on a page boundary (0x%x), rounding to 0x%llx\n",
@@ -336,18 +340,25 @@ static int do_mtd_io(struct cmd_tbl *cmdtp, int flag, int argc,
 	io_op.datbuf = buf;
 	io_op.oobbuf = woob ? &buf[len] : NULL;
 
-	/* Search for the first good block after the given offset */
 	off = start_off;
-	while (mtd_block_isbad(mtd, off))
-		off += mtd->erasesize;
-
 	/* Loop over the pages to do the actual read/write */
 	while (remaining) {
-		/* Skip the block if it is bad */
-		if (mtd_is_aligned_with_block_size(mtd, off) &&
-		    mtd_block_isbad(mtd, off)) {
-			off += mtd->erasesize;
-			continue;
+		if (off >= mtd->size) {
+			ret = -ENOSPC;
+			break;
+		}
+		/* Check the initial block even for a page-aligned start. */
+		if (remaining == len || mtd_is_aligned_with_block_size(mtd, off)) {
+			ret = mtd_block_isbad(mtd, off);
+			if (ret < 0) {
+				printf("Bad block check failed at 0x%08llx: %d\n",
+				       off, ret);
+				break;
+			}
+			if (ret) {
+				off += mtd->erasesize;
+				continue;
+			}
 		}
 
 		if (read)
@@ -466,6 +477,7 @@ static int do_mtd_bad(struct cmd_tbl *cmdtp, int flag, int argc,
 		      char *const argv[])
 {
 	struct mtd_info *mtd;
+	unsigned int bad = 0, errors = 0;
 	loff_t off;
 
 	if (argc < 2)
@@ -482,14 +494,25 @@ static int do_mtd_bad(struct cmd_tbl *cmdtp, int flag, int argc,
 
 	printf("MTD device %s bad blocks list:\n", mtd->name);
 	for (off = 0; off < mtd->size; off += mtd->erasesize) {
-		if (mtd_block_isbad(mtd, off))
+		int ret = mtd_block_isbad(mtd, off);
+
+		if (ret < 0) {
+			if (errors < 8)
+				printf("\t0x%08llx: %s (%d)\n", off,
+				       ret == -EAGAIN ? "unstable BBM" : "BBM read error",
+				       ret);
+			errors++;
+		} else if (ret) {
 			printf("\t0x%08llx\n", off);
+			bad++;
+		}
 	}
+	printf("Bad blocks: %u, check errors: %u\n", bad, errors);
 
 out_put_mtd:
 	put_mtd_device(mtd);
 
-	return CMD_RET_SUCCESS;
+	return errors ? CMD_RET_FAILURE : CMD_RET_SUCCESS;
 }
 
 #ifdef CONFIG_AUTO_COMPLETE

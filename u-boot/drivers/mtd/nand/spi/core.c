@@ -655,10 +655,10 @@ static int spinand_mtd_write(struct mtd_info *mtd, loff_t to,
 	return ret;
 }
 
-static bool spinand_isbad(struct nand_device *nand, const struct nand_pos *pos)
+static int spinand_isbad(struct nand_device *nand, const struct nand_pos *pos)
 {
 	struct spinand_device *spinand = nand_to_spinand(nand);
-	u8 marker[2] = { };
+	u8 marker[2], check[2], cfg;
 	struct nand_page_io_req req = {
 		.pos = *pos,
 		.ooblen = sizeof(marker),
@@ -666,20 +666,39 @@ static bool spinand_isbad(struct nand_device *nand, const struct nand_pos *pos)
 		.oobbuf.in = marker,
 		.mode = MTD_OPS_RAW,
 	};
-	int ret;
+	int ret, restore;
 
 	ret = spinand_select_target(spinand, pos->target);
 	if (ret)
 		return ret;
 
-	ret = spinand_read_page(spinand, &req, false);
+	/* MTD_OPS_RAW alone does not disable the chip's on-die ECC. */
+	ret = spinand_get_cfg(spinand, &cfg);
+	if (ret)
+		return ret;
+	ret = spinand_set_cfg(spinand, cfg & ~CFG_ECC_ENABLE);
 	if (ret)
 		return ret;
 
-	if (marker[0] != 0xff || marker[1] != 0xff)
-		return true;
+	ret = spinand_read_page(spinand, &req, false);
+	if (ret || (marker[0] == 0xff && marker[1] == 0xff))
+		goto out;
 
-	return false;
+	/* Confirm a suspect marker before storing it in the in-memory BBT. */
+	req.oobbuf.in = check;
+	ret = spinand_read_page(spinand, &req, false);
+	if (ret)
+		goto out;
+
+	if (nanddev_bbt_pos_to_entry(nand, pos) < 8)
+		printf("SPI NAND BBM @0x%08llx: %02x %02x / %02x %02x\n",
+		       nanddev_pos_to_offs(nand, pos), marker[0], marker[1],
+		       check[0], check[1]);
+
+	ret = memcmp(marker, check, sizeof(marker)) ? -EAGAIN : 1;
+out:
+	restore = spinand_set_cfg(spinand, cfg);
+	return restore ? restore : ret;
 }
 
 static int spinand_mtd_block_isbad(struct mtd_info *mtd, loff_t offs)
