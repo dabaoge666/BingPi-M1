@@ -1,6 +1,6 @@
 # BingPi M1 · V3S / W25N01GV
 
-实板已验证 W25N01GV 冷启动到 U-Boot 2022.04，以及 Linux 5.2 + BusyBox initramfs。能识别 64 MiB DRAM、128 MiB SPI NAND、四分区只读和 PF0/PF1/PF3/PF5 JTAG 复用。正式 Buildroot/UBIFS 根文件系统尚未完成。以下构建脚本不操作开发板。
+实板已验证 W25N01GV 冷启动到 U-Boot 2022.04、Linux 5.2，以及 Buildroot 生成的 UBIFS 根文件系统。串口 `ttyS0` 可进入 BusyBox 登录。以下构建脚本不操作开发板。
 
 ## 构建
 
@@ -15,8 +15,10 @@ bash scripts/prepare.sh
 bash scripts/build.sh all
 ```
 
-可以用 `bash scripts/build.sh u-boot` 或 `bash scripts/build.sh linux` 单独构建。
+可以用 `bash scripts/build.sh u-boot`、`linux` 或 `rootfs` 单独构建。
 默认并行度为 12，可用 `JOBS=4` 调整。每次构建会重新生成 `output` 下的 `.config`。
+
+`bash scripts/build.sh rootfs` 用工程内 Linaro 工具链构建 BusyBox 根文件系统，并按实板 UBI 参数生成 `output/buildroot/images/rootfs.ubi`：页 2 KiB、块 128 KiB、LEB 126976 字节、卷名 `rootfs`。首次构建会下载 Buildroot 软件包到已忽略的 `sources/buildroot/`。
 
 - `sources/` 缓存原始包。首次导入优先使用缓存，否则从工程上级的原厂资料复制，并从 Buildroot 镜像下载 U-Boot 2022.04。`sources/`、`vendor/`、`toolchain/`、`output/` 均不纳入 Git。
 - `vendor/` 保存两份原厂 U-Boot 2017 供参考。`toolchain/` 为 Linaro GCC 6.3.1。
@@ -49,7 +51,7 @@ bootm 0x42000000
 - `/proc/mtd` 依次列出 `bootloader`、`dtb`、`kernel`、`rootfs`，全部只读。对照 U-Boot 的 `mtd bad spi-nand0` 检查坏块数，本板此前为 0。若出现 `BBM read error`，表示标记读取失败，坏块统计不完整。
 - `U-Boot magic: 27051956` 表示从 NAND 偏移 `0x20000` 读到了预期的镜像头，不是整份镜像的校验结果。
 
-执行 `reboot -f` 或断电重启即可回到 NAND 中的 U-Boot。RAM 中的文件不会保留。在正式写入设备树和内核之前，默认启动仍可能显示 `zimage: Bad magic!`。
+执行 `reboot -f` 或断电重启即可回到 NAND 中的 U-Boot。RAM 中的文件不会保留。正式启动从 NAND 加载 DTB、`zImage` 和 `ubi0:rootfs`。
 
 ## NAND 启动布局
 
@@ -63,3 +65,5 @@ UART0 使用 PB8/PB9，115200 8N1。MMC0 禁用，PF0/PF1/PF3/PF5 用作 JTAG。
 
 **不要将 `u-boot-sunxi-with-spl.bin` 当成连续的 SPI NAND 镜像直接写入。**
 RAM 测试用的 `.itb` 也不能直接写入 `kernel` 分区；正式启动命令使用 `bootz` 加载独立的 zImage 和 DTB。
+UBI 镜像写到 `0xa00000`，文件是 `output/buildroot/images/rootfs.ubi`。
+SPL 用 `xfel spinand splwrite 1024` 写到 `0x0`，并放在其余镜像之后写入。

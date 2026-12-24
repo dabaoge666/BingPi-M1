@@ -31,12 +31,33 @@ kernel() {
     build linux zImage sun8i-v3s-bingpi-m1.dtb
 }
 
+rootfs() {
+    local cfg="$PWD/output/buildroot/.config"
+    local ubi="$PWD/output/buildroot/images/rootfs.ubi"
+    mkdir -p output/buildroot
+    # Empty path: Buildroot looks up arm-linux-gnueabihf-gcc in PATH.
+    export PATH="$PWD/toolchain/bin:$PATH"
+    printf '\n[buildroot] bingpi_m1_defconfig\n'
+    make --no-print-directory -C buildroot O="$PWD/output/buildroot" \
+        BR2_DEFCONFIG="$PWD/configs/bingpi_m1_defconfig" defconfig
+    grep -q '^BR2_TOOLCHAIN_EXTERNAL_PATH=""$' "$cfg" || \
+        sed -i 's|^BR2_TOOLCHAIN_EXTERNAL_PATH=.*|BR2_TOOLCHAIN_EXTERNAL_PATH=""|' "$cfg"
+    build buildroot
+    [[ -f $ubi ]] || { echo "missing $ubi" >&2; exit 1; }
+    if (( $(stat -c %s "$ubi") > 0x7600000 )); then
+        echo "UBI image larger than rootfs partition" >&2
+        exit 1
+    fi
+    printf '[buildroot] %s (%s bytes)\n' "$ubi" "$(stat -c %s "$ubi")"
+}
+
 case "${1:-all}" in
     linux) kernel ;;
     ram) kernel; bash scripts/ram-image.sh ;;
     u-boot) uboot ;;
-    all) uboot; kernel ;;
-    *) echo "Usage: bash scripts/build.sh [u-boot|linux|ram|all]" >&2; exit 2 ;;
+    rootfs) rootfs ;;
+    all) uboot; kernel; rootfs ;;
+    *) echo "Usage: bash scripts/build.sh [u-boot|linux|ram|rootfs|all]" >&2; exit 2 ;;
 esac
 
 printf '\n编译完成，输出目录：%s/output/\n' "$PWD"

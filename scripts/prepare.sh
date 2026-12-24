@@ -56,6 +56,7 @@ link_config() {
 link_config sun8i-v3s-bingpi-m1.dts linux/arch/arm/boot/dts
 link_config sun8i-v3s-bingpi-m1.dts u-boot/arch/arm/dts
 link_config BingPi_M1_defconfig u-boot/configs
+link_config bingpi_m1_defconfig buildroot/configs
 
 # Optional local Ubuntu build dependencies. No system installation or sudo.
 for deb in sources/{swig4.0,python3-pyelftools}_*.deb; do
