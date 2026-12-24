@@ -1,0 +1,99 @@
+// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
+/dts-v1/;
+#include "sun8i-v3s.dtsi"
+#include "sunxi-common-regulators.dtsi"
+
+#include <dt-bindings/gpio/gpio.h>
+
+/ {
+	model = "BingPi M1 (W25N01GV)";
+	compatible = "bingpi,bingpi-m1", "allwinner,sun8i-v3s";
+
+	aliases {
+		serial0 = &uart0;
+		spi0 = &spi0;
+	};
+
+	chosen {
+		stdout-path = "serial0:115200n8";
+		bootargs = "console=ttyS0,115200 ubi.mtd=rootfs root=ubi0:rootfs rootfstype=ubifs rw";
+	};
+
+	leds {
+		compatible = "gpio-leds";
+		led-0 {
+			label = "bingpi:blue:usr";
+			gpios = <&pio 6 1 GPIO_ACTIVE_LOW>;
+		};
+	};
+};
+
+&mmc0 {
+	status = "disabled";
+};
+
+&pio {
+	pinctrl-names = "default";
+	pinctrl-0 = <&jtag_pins>;
+
+	jtag_pins: jtag-pins {
+		pins = "PF0", "PF1", "PF3", "PF5";
+		function = "jtag";
+	};
+};
+
+&uart0 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&uart0_pb_pins>;
+	status = "okay";
+};
+
+&spi0 {
+	/delete-property/ dmas;
+	/delete-property/ dma-names;
+	status = "okay";
+
+	flash@0 {
+		compatible = "spi-nand";
+		reg = <0>;
+		spi-max-frequency = <24000000>;
+
+		partitions {
+			compatible = "fixed-partitions";
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			partition@0 {
+				label = "bootloader";
+				reg = <0x0 0x100000>;
+				read-only;
+			};
+
+			partition@100000 {
+				label = "dtb";
+				reg = <0x100000 0x100000>;
+				read-only;
+			};
+
+			partition@200000 {
+				label = "kernel";
+				reg = <0x200000 0x800000>;
+				read-only;
+			};
+
+			partition@a00000 {
+				label = "rootfs";
+				reg = <0xa00000 0x7600000>;
+			};
+		};
+	};
+};
+
+&usb_otg {
+	dr_mode = "peripheral";
+	status = "okay";
+};
+
+&usbphy {
+	status = "okay";
+};

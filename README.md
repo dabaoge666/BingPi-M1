@@ -18,12 +18,27 @@ bash scripts/build.sh all
 可以用 `bash scripts/build.sh u-boot`、`linux` 或 `rootfs` 单独构建。
 默认并行度为 12，可用 `JOBS=4` 调整。每次构建会重新生成 `output` 下的 `.config`。
 
+主线 Linux 6.6.166 放在 `linux6.6/`，与原来的 5.2 树分开。源码包缓存在 `sources/linux-6.6.166.tar.xz`。若目录不存在：
+
+```sh
+mkdir linux6.6
+tar --no-same-owner -xf sources/linux-6.6.166.tar.xz -C linux6.6 --strip-components=1
+```
+
+它需要 GCC 8.1 及以上，构建脚本默认使用主机上的 `arm-linux-gnueabihf-gcc`，不要用 `toolchain/` 里的 Linaro 6.3.1。执行：
+
+```sh
+bash scripts/build.sh linux66
+```
+
+产物是 `output/linux6.6/arch/arm/boot/zImage` 和 `output/linux6.6/arch/arm/boot/dts/allwinner/sun8i-v3s-bingpi-m1.dtb`。U-Boot 仍从 NAND 的 `0x200000` 和 `0x100000` 加载这两份文件。
+
 `bash scripts/build.sh rootfs` 用工程内 Linaro 工具链构建 BusyBox 根文件系统，并按实板 UBI 参数生成 `output/buildroot/images/rootfs.ubi`：页 2 KiB、块 128 KiB、LEB 126976 字节、卷名 `rootfs`。首次构建会下载 Buildroot 软件包到已忽略的 `sources/buildroot/`。
 
 - `sources/` 缓存原始包。首次导入优先使用缓存，否则从工程上级的原厂资料复制，并从 Buildroot 镜像下载 U-Boot 2022.04。`sources/`、`vendor/`、`toolchain/`、`output/` 均不纳入 Git。
 - `vendor/` 保存两份原厂 U-Boot 2017 供参考。`toolchain/` 为 Linaro GCC 6.3.1。
-- `u-boot/`、`linux/`、`buildroot/` 为工作副本。`patches/` 中的补丁只在首次解压时应用，已有目录不会被覆盖。
-- `configs/` 存放 U-Boot 板级配置和两棵源码树共用的设备树。内核基于 `licheepi_zero_defconfig`，差异见 `scripts/build.sh`。
+- `u-boot/`、`linux/`、`linux6.6/`、`buildroot/` 为工作副本。`patches/` 中的补丁只在首次解压时应用，已有目录不会被覆盖。
+- `configs/` 存放 U-Boot 板级配置和设备树。5.2 内核基于 `licheepi_zero_defconfig`，差异见 `scripts/build.sh`。6.6 使用 `configs/linux6.6/bingpi_m1_defconfig`。
 - 主机为 Ubuntu 22.04 x86_64，需 make、GCC、bison、flex、bc、Python 3 开发包、OpenSSL 开发包、SWIG、pyelftools、tar、unzip、patch 和 curl。本机缺少的 SWIG 和 pyelftools 已从 Ubuntu 包解到 `output/host/`，没有全局安装。
 
 ## 从 U-Boot 临时启动 Linux（不烧写）
